@@ -1,165 +1,43 @@
-# Neptune 自动充电脚本
+# Neptune 自动续充
 
-自动检测昨晚断电的充电桩，并在早上自动恢复充电。
+Neptune 在北京时间 05:45–07:00 检查昨晚的断电订单。设备可用、原端口空闲后，脚本向 Neptune 请求续充并等待设备确认。历史查询失败、设备未到开放时段、端口暂不可用时，每次尝试结束后最多等待两分钟再查。已查到同一设备和端口的新有效订单时，脚本直接退出。
 
-## 功能
+## 配置 GitHub Actions
 
-- 检测昨天 23:30 - 今天 00:35 之间因断电结束的充电记录
-- 自动在同一设备/端口恢复充电
-- 按余额最大化充电，最长 480 分钟
-- **智能重试**：失败后 10 分钟重试，最多 3 次
+1. 在仓库的 **Settings → Secrets and variables → Actions** 设置 `NEPTUNE_OPEN_ID`、`NEPTUNE_AREA_ID` 和 `NEPTUNE_EMPLOYEE_ID`。区域已有配置时沿用原值。
+2. 在 **Actions → Neptune Auto Charge → Run workflow** 保留 **只读预览**，再运行。预览只查询账户、订单和设备状态。
+3. 查看运行摘要。设备未到可用时段时，`preview_station_closed` 表示已经匹配到断电订单。没有匹配订单时显示 `no_eligible_order`。
 
-## 部署方式
+`NEPTUNE_OPEN_ID` 和 `NEPTUNE_EMPLOYEE_ID` 来自你在 Neptune 小程序里的账户。将这两项保存在 GitHub Secrets 或本地 `.env` 中，提交配置示例时使用 `.env.example`。余额低于 1 元时脚本会等待余额恢复，窗口结束后退出。
 
-### 方式一：GitHub Actions（推荐，无需服务器）
+GitHub 的两个兜底触发时间是北京时间 06:13 和 06:33。GitHub 会延迟或丢弃定时事件。对开始时间有要求时，从你控制的常开机器主动触发同一个 workflow。[GitHub 定时事件说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
-1. **Fork 本仓库**
+## 用 Windows 在 05:53 主动触发
 
-2. **配置 Secrets**
+1. 在使用 Windows 的账户下安装并登录 GitHub CLI。运行 `gh api user --jq .login` 验证登录账户。
+2. 在仓库目录用 PowerShell 运行脚本。脚本为 `kenqia/neptune-auto-charger` 的 `main` 创建一个 `Neptune Auto Recharge` 任务，使用 Windows 上现有的 GitHub CLI 登录，Neptune 凭据仍由 GitHub Actions 提供。如果用于 fork，先将脚本中的仓库名改为对应仓库。
 
-   进入你的仓库 → Settings → Secrets and variables → Actions → New repository secret
+   ```powershell
+   .\schedule-windows.ps1
+   ```
 
-   添加以下 Secrets：
+3. 查看输出中的 `NextRunTime`，确认下一次是北京时间 05:53。让 Windows 届时保持唤醒、联网和已登录。锁屏时任务仍可运行。
+4. 需要撤回时，在任务计划程序删除 `Neptune Auto Recharge`，或运行 `Unregister-ScheduledTask -TaskName 'Neptune Auto Recharge'`。
 
-   | Name | Value |
-   |------|-------|
-   | `NEPTUNE_OPEN_ID` | 你的 openId |
-   | `NEPTUNE_AREA_ID` | 6 |
-   | `NEPTUNE_EMPLOYEE_ID` | 你的 employeeId |
+## 核验一次续充
 
-3. **启用 Actions**
+1. 在午夜断电后用小程序记录原订单的结束时间和结束原因，保持车辆插在原端口。脚本匹配北京时间前一天 23:30 至当天 00:35 的断电订单。
+2. 清晨查看 Actions 的运行摘要。 `confirmed_start` 表示设备接口确认了启动。 `existing_order` 会列出已查到的新订单时间。 `unconfirmed_*` 和 `no_eligible_order` 表示本次没有确认续充。
+3. 打开小程序，确认同一端口出现新订单并显示正在充电。对照复电和订单开始时间判断是否准时。
 
-   进入 Actions 标签页，点击 "I understand my workflows, go ahead and enable them"
+## 本地运行
 
-4. **测试运行**
+在仓库目录安装依赖，为环境变量或本地 `.env` 配置同样的三个 Neptune 字段。
 
-   Actions → Neptune Auto Charge → Run workflow。首次运行保留 `dry_run` 勾选，仅查询并预览，不启动充电。取消勾选会尝试实际启动充电。定时触发仍执行实际恢复充电。
-
-   脚本每天有八个独立的北京时间触发点：**02:47、03:17、03:47、04:17、04:47、05:17、05:47、06:07**。
-
-   GitHub Actions 使用 UTC，实际配置对应为：
-
-   | 北京时间 | UTC cron |
-   |---|---|
-   | 02:47 | `47 18 * * *` |
-   | 03:17 | `17 19 * * *` |
-   | 03:47 | `47 19 * * *` |
-   | 04:17 | `17 20 * * *` |
-   | 04:47 | `47 20 * * *` |
-   | 05:17 | `17 21 * * *` |
-   | 05:47 | `47 21 * * *` |
-   | 06:07 | `7 22 * * *` |
-
-   GitHub 的 scheduled workflow 可能因调度负载延迟，因此八次触发用于增加命中机会；每次运行仍会独立执行 3 次、间隔 10 分钟的 Python 重试。
-
-### 方式二：VPS 定时任务
-
-```bash
-# 克隆仓库
-git clone https://github.com/你的用户名/neptune-auto-charger.git
-cd neptune-auto-charger
-
-# 安装依赖
-pip install -r requirements.txt
-
-# 配置
-cp .env.example .env
-nano .env  # 编辑填写你的信息
-
-# 设置定时任务
-crontab -e
-# 添加：
-5 6 * * * cd /path/to/neptune-auto-charger && python3 main.py >> charge.log 2>&1
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover -p 'test_*.py'
+python main.py --dry-run
 ```
 
-## 配置说明
-
-| 变量 | 说明 | 获取方式 |
-|------|------|---------|
-| `NEPTUNE_OPEN_ID` | 微信用户标识 | 抓包获取 |
-| `NEPTUNE_AREA_ID` | 区域 ID | 固定为 6 |
-| `NEPTUNE_EMPLOYEE_ID` | 用户 ID | 抓包获取 |
-
-### 如何获取这些信息？
-
-1. 使用抓包工具（Fiddler/Charles）抓取微信小程序请求
-2. 找到 `www.szlzxn.cn` 的请求
-3. 从请求参数中获取 `openId` 和 `employeeId`
-
-## 本地测试
-
-```bash
-# 安装依赖
-pip install -r requirements.txt
-
-# 配置
-cp .env.example .env
-# 编辑 .env 填写你的信息
-
-# 运行
-python main.py
-```
-
-## 运行示例
-
-```
-[2025-12-22 06:07:00] ==================================================
-[2025-12-22 06:07:00] Neptune 自动充电脚本启动
-[2025-12-22 06:07:00] 重试策略: 最多 3 次，间隔 10 分钟
-[2025-12-22 06:07:00] ==================================================
-[2025-12-22 06:07:00]
---- 第 1/3 次尝试 ---
-[2025-12-22 06:07:00] 获取用户信息...
-[2025-12-22 06:07:00] 当前余额: 6.99 元
-[2025-12-22 06:07:01] 获取 202512 充电历史...
-[2025-12-22 06:07:01] 共获取 10 条充电记录
-[2025-12-22 06:07:01] 检查断电记录...
-[2025-12-22 06:07:01] 检测时间窗口: 2025-12-21 23:30 ~ 2025-12-22 00:35
-[2025-12-22 06:07:01] 找到断电记录: 设备=50559154, 端口=10, 结束时间=2025-12-22 00:05:07
-[2025-12-22 06:07:01] 获取设备 50559154 信息...
-[2025-12-22 06:07:01] 端口状态: 000000000000
-[2025-12-22 06:07:01] 端口 10 空闲，准备充电
-[2025-12-22 06:07:01] 再次确认设备 50559154 的端口状态...
-[2025-12-22 06:07:01] 最新端口状态: 000000000000
-[2025-12-22 06:07:02] 启动充电: 设备=50559154, 端口=10, 金额=6.99元
-[2025-12-22 06:07:02] ==================================================
-[2025-12-22 06:07:02] 充电启动成功！
-[2025-12-22 06:07:02] ==================================================
-```
-
-## 重试策略
-
-每个独立的 workflow 运行都执行以下重试：
-
-- 启动时立即第一次尝试
-- 失败后 10 分钟第二次尝试
-- 再失败后 10 分钟第三次尝试
-
-八个 workflow 触发点为 **02:47、03:17、03:47、04:17、04:47、05:17、05:47、06:07**。
-
-程序检测的断电记录窗口为 **昨日 23:30 至今日 00:35**。如果充电桩在早晨稍晚开启，多个独立触发点和每次运行内部重试可以增加成功机会。
-
-## 注意事项
-
-- 脚本只会恢复**昨晚断电**的充电，不会触发前天的记录
-- 保持余额充足（至少 1 元）
-- `openId` 相当于你的账户密码，请妥善保管
-
-## 本仓库保留的配置
-
-- 检测窗口保留原有的 23:30 起点，并将终点延长到次日 00:35。
-- 保留端口映射、充电确认和运行失败返回非零退出码的修复。
-- Secrets 直接作为运行步骤的环境变量注入，无需在 runner 写入 `.env`。
-- `--dry-run` 只评估一次，不调用 `beginCharge`。没有匹配记录时正常退出；这不表示设备已经恢复充电。
-
-## 验证与回滚
-
-运行离线测试：
-
-```bash
-python -m unittest discover -p "test_*.py"
-```
-
-该命令不会执行 `test_charge_real.py` 的实际充电入口。不要用 `python test_charge_real.py` 验证部署，该脚本会操作预设设备和端口。
-
-升级前版本为 `aaa3861253914706f1bbd897c53ff46a401ba705`。如需撤回本次升级，撤销本次升级提交，恢复旧版每天 06:05 的计划和 23:30 至次日 00:30 的检测窗口。撤销远端修改前需获得确认。
+在 VPS 或其他常开机器上，可由每天 05:53 的定时任务运行 `python main.py --morning`。它按北京时间判断清晨续充窗口。 `python main.py` 保留原有手动尝试模式。

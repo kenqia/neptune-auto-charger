@@ -1,29 +1,28 @@
 name: Neptune Auto Charge
 
 on:
-  # 定时运行：GitHub 使用 UTC；以下均为北京时间（次日）
   schedule:
-    - cron: '47 18 * * *' # 02:47 北京时间
-    - cron: '17 19 * * *' # 03:17 北京时间
-    - cron: '47 19 * * *' # 03:47 北京时间
-    - cron: '17 20 * * *' # 04:17 北京时间
-    - cron: '47 20 * * *' # 04:47 北京时间
-    - cron: '17 21 * * *' # 05:17 北京时间
-    - cron: '47 21 * * *' # 05:47 北京时间
-    - cron: '7 22 * * *'  # 06:07 北京时间
+    - cron: '13 22 * * *'
+    - cron: '33 22 * * *'
 
-  # 支持手动触发（用于测试）
   workflow_dispatch:
     inputs:
       dry_run:
-        description: '仅预览，不启动充电'
+        description: '只读预览'
         type: boolean
         default: true
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   auto-charge:
     runs-on: ubuntu-latest
+    timeout-minutes: 85
+    concurrency:
+      group: neptune-${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'preview' || 'recovery' }}
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
@@ -43,6 +42,7 @@ jobs:
           python -m unittest discover -p "test_*.py"
 
       - name: Run auto charge script
+        id: recovery
         env:
           NEPTUNE_OPEN_ID: ${{ secrets.NEPTUNE_OPEN_ID }}
           NEPTUNE_AREA_ID: ${{ secrets.NEPTUNE_AREA_ID }}
@@ -52,5 +52,9 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             python main.py --dry-run
           else
-            python main.py
+            python main.py --morning
           fi
+
+      - name: Neptune status ${{ steps.recovery.outputs.recovery_status || 'runner_error' }}
+        if: ${{ always() }}
+        run: ":"
